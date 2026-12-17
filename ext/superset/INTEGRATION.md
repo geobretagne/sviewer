@@ -4,46 +4,51 @@ For whoever builds a Superset image (e.g. geOrchestra's `superset-core`): the ch
 is compiled from source by Superset's own frontend build. No prebuilt bundle, no
 extra tooling.
 
+`superset-core` carries this repo as a git submodule, `vendor/sviewer`: each of its
+branches pins the sViewer commit it ships (e.g. `6.1-georchestra` → `6.1-superset`).
+
 Superset 4.x / 5.x use the dynamic plugin instead (`dist/`, README "Installation").
 
 ## Quick Setup: `integration.sh`
 
-Steps 1 to 3 in one command. The script works from the folder that holds `sviewer/`,
-which must also hold `superset-core/`:
+Steps 1 to 3 in one command, image build aside. The script must be run from the
+submodule:
 
 ```text
-<work dir>/
-├── sviewer/         # this repo, under that name
-└── superset-core/   # Superset source, e.g. georchestra/superset-core at tag 6.1.0-georchestra-02
+superset-core/                 # e.g. georchestra/superset-core, branch 6.
+  └── vendor/sviewer/            # this repo, git submodule
+       └── ext/superset/integration.sh
 ```
 
 ```bash
-cd <work dir>
-git clone --depth 1 --branch 6.1.0-georchestra-02 https://github.com/georchestra/superset-core.git
-bash sviewer/ext/superset/integration.sh
+git clone --recurse-submodules -b 6.1-georchestra https://github.com/georchestra/superset-core.git
+cd superset-core
+bash vendor/sviewer/ext/superset/integration.sh
+make -f Makefile-geor docker-build IMAGE=<registry>/superset
 ```
 
-- The image name is the `IMAGE=` value on the script's last line: put your registry
-  there, **without a tag**. `Makefile-geor` tags it `:latest` and
-  `:snapshot-<date>-<commit>`.
+- Already cloned without `--recurse-submodules`: `git submodule update --init` first,
+  else `vendor/sviewer` is empty.
 - Safe to run again: it replaces the plugin's `src/` and skips the registration when
   it is already there. It stops if `dev/superset-core.patch` does not apply (another
   Superset version): then do step 2 by hand and run it again.
-- Needs bash, git, Node 22 and npm 10 (another Node version only prints an
-  `EBADENGINE` warning); for the image, GNU make and Docker. On Windows, run it from
-  WSL, with Docker Desktop's WSL integration on for that distro (Settings → Resources
-  → WSL integration).
+- It changes the `superset-core` working tree (step 3: the image is built from it).
+  These changes are not meant to be committed.
+- `IMAGE` takes no tag: `Makefile-geor` tags it `:latest` and
+  `:snapshot-<date>-<commit>`.
+- Needs bash and git (Git Bash works on Windows) and Node.js with npx (Superset asks
+  for Node 22; another version only prints an `EBADENGINE` warning). For the image,
+  GNU make and Docker: on Windows, run `make` from WSL, with Docker Desktop's WSL
+  integration on for that distro (Settings → Resources → WSL integration).
 
-Then commit the Superset tree's changes (end of step 3) and do steps 4 and 5.
 Steps 1 to 3 below are what the script does, by hand.
 
 ## 1. Copy two things
 
-In the Superset source tree (e.g. `georchestra/superset-core` at tag
-`6.1.0-georchestra-02`):
+From the root of the Superset source tree:
 
 ```bash
-SV=/path/to/sviewer/ext/superset
+SV=vendor/sviewer/ext/superset
 P=superset-frontend/plugins/plugin-chart-sviewer
 
 mkdir -p $P
@@ -72,19 +77,19 @@ new SviewerChartPlugin().configure({ key: 'sviewer_map' }),
 ```
 
 The key must be `sviewer_map`: saved charts use it. Same change as a patch, for
-`6.1.0-georchestra-02`: `git apply $SV/dev/superset-core.patch`.
+Superset 6.1 (`6.1-georchestra`): `git apply $SV/dev/superset-core.patch`.
 
 ## 3. Lock file and image
 
 ```bash
-cd superset-frontend && npm install && cd ..   # adds the plugin to package-lock.json
+(cd superset-frontend && npm install --package-lock-only)   # adds the plugin to package-lock.json
 make -f Makefile-geor docker-build IMAGE=<registry>/superset   # geOrchestra recipe
 ```
 
-`IMAGE` takes no tag: the recipe adds `:latest` and `:snapshot-<date>-<commit>`.
-
-The image build runs `npm ci` from `package.json` and `package-lock.json`: commit
-both, with `plugins/plugin-chart-sviewer/`.
+`--package-lock-only` writes the lock file without installing `node_modules`: the
+image build runs `npm ci` itself, from `package.json` and `package-lock.json`. The
+image is built from the working tree, plugin folder included: nothing needs to be
+committed.
 
 ## 4. Superset configuration
 
@@ -103,6 +108,29 @@ both, with `plugins/plugin-chart-sviewer/`.
 
 ## Update
 
-New plugin version: run the script again. By hand: replace `$P/src` and
-`$P/package.json` (step 1), `npm install`, rebuild the image. A change to `extension.js` only ships with sViewer: no image
-rebuild.
+New plugin version, `superset-core` maintainer: move the submodule to the head of
+the branch set in `.gitmodules` (e.g. `6.1-superset`) and commit.
+
+```bash
+git submodule update --remote vendor/sviewer
+git add vendor/sviewer
+git commit -m "chore: bump sviewer"
+```
+
+New `superset-core` release, admin:
+
+```bash
+# drop the script's previous changes, else git pull may refuse to run
+git checkout -- superset-frontend/package.json superset-frontend/package-lock.json \
+                superset-frontend/src/visualizations/presets/MainPreset.ts
+git pull --recurse-submodules
+bash vendor/sviewer/ext/superset/integration.sh
+make -f Makefile-geor docker-build IMAGE=<registry>/superset
+```
+
+`git pull` without `--recurse-submodules` keeps the old sViewer, silently. New
+Superset version: after the same `git checkout --`, switch branch with
+`git checkout --recurse-submodules <branch>` (e.g. `6.2-georchestra`), which pins
+its own sViewer, then run the script and rebuild.
+
+A change to `extension.js` only ships with sViewer: no image rebuild.
